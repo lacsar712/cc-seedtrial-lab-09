@@ -41,6 +41,7 @@ createApp({
     const weatherInfo = ref({});
     const stubMsg = ref("");
     const lockKey = ref("cert:1:1");
+    const lockHold = ref(null);
     const compareVarietyId = ref(null);
     const compareResult = ref(null);
     const matrixRows = ref([]);
@@ -161,7 +162,11 @@ createApp({
         flashOk("正式证已发");
         certificates.value = (await api.get("/api/certificates")).items;
         overview.value = await api.get("/api/dashboard/overview");
-      } catch (e) { flashErr(e); }
+      } catch (e) {
+        // 争用败方/未持锁：服务端 409，正式证零增；此处只报错不绘成功
+        flashErr(e);
+        certificates.value = (await api.get("/api/certificates")).items;
+      }
     }
     async function promoteCert() {
       try {
@@ -177,15 +182,26 @@ createApp({
       try {
         await api.post("/api/locks/acquire", { lock_key: lockKey.value, ttl_seconds: 300 });
         flashOk("已持锁");
-        locks.value = (await api.get("/api/locks")).items;
-      } catch (e) { flashErr(e); }
+      } catch (e) {
+        // 争用败方：不绘成功色，仅按服务端锁表如实提示
+        flashErr(e);
+      }
+      await refreshLockHold();
+      locks.value = (await api.get("/api/locks")).items;
     }
     async function releaseLock() {
       try {
         await api.post("/api/locks/release", { lock_key: lockKey.value });
         flashOk("已释放");
-        locks.value = (await api.get("/api/locks")).items;
       } catch (e) { flashErr(e); }
+      await refreshLockHold();
+      locks.value = (await api.get("/api/locks")).items;
+    }
+    async function refreshLockHold() {
+      try {
+        const q = encodeURIComponent(lockKey.value || "");
+        lockHold.value = await api.get(`/api/locks/hold?lock_key=${q}`);
+      } catch (e) { lockHold.value = null; flashErr(e); }
     }
     async function pingMolab() {
       try {
@@ -243,6 +259,11 @@ createApp({
       if (tab.value === 10) await loadFieldbook();
     });
 
+    watch(tab, async (t) => {
+      if (!authed.value) return;
+      if (t === 6) await refreshLockHold();
+    });
+
     onMounted(async () => {
       if (!authed.value) return;
       try {
@@ -257,11 +278,11 @@ createApp({
       TABS, authed, user, tab, flash, flashErrFlag, canDispatch,
       overview, seasons, varieties, plots, traits, phenotypes, dusList, certificates,
       locks, audits, history, seasonBoard, selectedSeason, molabInfo, weatherInfo, stubMsg,
-      lockKey, compareVarietyId, compareResult, matrixRows, coverageRows, fieldbook, readyQueue,
+      lockKey, lockHold, compareVarietyId, compareResult, matrixRows, coverageRows, fieldbook, readyQueue,
       loginForm, seasonForm, phenoForm, dusForm, certForm,
       doLogin, logout, refreshAll, loadPlots, loadPheno, loadSeasonBoard, formatMap, formatMeans,
       createSeason, closeSeason, savePheno, saveDus, sealDus, draftCert, postFormalCert, promoteCert,
-      acquireLock, releaseLock, pingMolab, pingWeather, loadCompare, loadMatrix, loadFieldbook, loadReadyQueue,
+      acquireLock, releaseLock, refreshLockHold, pingMolab, pingWeather, loadCompare, loadMatrix, loadFieldbook, loadReadyQueue,
     };
   },
   template: `

@@ -7,6 +7,8 @@ from pydantic import BaseModel, Field
 from auth import AuthHeader, require_dispatcher, require_user
 from db import connect, now_iso, sealed_dus_for_variety, write_audit
 from i18n_labels import decorate_cert_item
+from locks_svc import claim_cert_lock
+from policies import cert_lock_key
 
 router = APIRouter(tags=["certificate"])
 
@@ -78,9 +80,14 @@ def draft_cert(body: DraftCertIn, authorization: AuthHeader):
 def promote_draft(body: PromoteIn, authorization: AuthHeader):
     user = require_dispatcher(authorization)
     with connect() as conn:
+        # 甲路径：持锁核验、封存校验与正式区升正同事务；败方不得升正。
+        conn.execute("BEGIN IMMEDIATE")
         sealed = sealed_dus_for_variety(conn, body.season_id, body.variety_id)
         if not sealed:
             raise HTTPException(409, "无已封存 DUS，不可升正审定证")
+        claim_cert_lock(
+            conn, user, cert_lock_key(body.season_id, body.variety_id), "promote"
+        )
         drafts = conn.execute(
             """SELECT * FROM certificates WHERE season_id=? AND variety_id=? AND cert_kind='draft'""",
             (body.season_id, body.variety_id),
@@ -103,12 +110,23 @@ def promote_draft(body: PromoteIn, authorization: AuthHeader):
 
 @router.post("/api/certificates/post_formal")
 def post_formal(body: FormalCertIn, authorization: AuthHeader):
-    """正式发证：未封存 DUS 则整笔拒写，正式证零增。"""
+    """正式发证：未封存 DUS 整笔拒写；未持锁的争用败方同样整笔拒写。
+
+    甲路径钉在落库边界：``BEGIN IMMEDIATE`` 事务内先校封存、再核发证锁，
+    通过后才插入 formal 行；败方事务在插入前失败，正式证表零增。
+    """
     user = require_dispatcher(authorization)
     with connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
         sealed = sealed_dus_for_variety(conn, body.season_id, body.variety_id)
         if not sealed:
             raise HTTPException(409, "未封存 DUS，禁止正式审定证回写")
+        claim_cert_lock(
+            conn,
+            user,
+            cert_lock_key(body.season_id, body.variety_id),
+            "post_formal",
+        )
         before = conn.execute(
             """SELECT COUNT(*) c FROM certificates
                WHERE season_id=? AND variety_id=? AND cert_kind='formal'""",
